@@ -10,7 +10,6 @@
   const $ = (s, c = document) => c.querySelector(s);
   const $$ = (s, c = document) => [...c.querySelectorAll(s)];
   const root = document.documentElement;
-  const cfg = window.GP_CONFIG || {};
   const REDUCED = matchMedia('(prefers-reduced-motion: reduce)').matches;
   const HAS_GSAP = !!(window.gsap && window.ScrollTrigger);
   const MOTION = HAS_GSAP && !REDUCED;
@@ -18,25 +17,6 @@
   const DESKTOP_MQ = '(min-width: 1024px)';
 
   root.classList.add(MOTION ? 'motion' : 'no-motion');
-
-  /* ---------------------------------------------------------------
-     0. UTM-метки: сохраняем на сессию, чтобы передать с заявкой
-     --------------------------------------------------------------- */
-  const UTM_KEYS = ['utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term', 'yclid'];
-  const utm = (() => {
-    let saved = {};
-    try { saved = JSON.parse(sessionStorage.getItem('gp_utm') || '{}'); } catch (e) { /* хранилище недоступно */ }
-    const q = new URLSearchParams(location.search);
-    UTM_KEYS.forEach((k) => { if (q.get(k)) saved[k] = q.get(k); });
-    try { sessionStorage.setItem('gp_utm', JSON.stringify(saved)); } catch (e) { /* ничего */ }
-    return saved;
-  })();
-
-  function goal(name) {
-    const id = cfg.metrikaId;
-    const g = cfg.goals && cfg.goals[name];
-    if (id && g && typeof window.ym === 'function') window.ym(id, 'reachGoal', g);
-  }
 
   /* ---------------------------------------------------------------
      1. Плавный скролл: Lenis только на десктопе с мышью
@@ -79,7 +59,6 @@
     scrollToTarget(href);
   });
 
-  $$('[data-goal="call"]').forEach((a) => a.addEventListener('click', () => goal('call')));
 
   /* ---------------------------------------------------------------
      2. Шапка: прозрачная над первым экраном, прячется при скролле вниз
@@ -229,56 +208,28 @@
     toastTimer = setTimeout(() => toast.classList.remove('is-shown'), 3600);
   }
 
-  async function sendLead(kind, data) {
-    const payload = Object.assign({ form: kind, page: location.href, sent_at: new Date().toISOString() }, utm, data);
-    if (cfg.leadEndpoint) {
-      const res = await fetch(cfg.leadEndpoint, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
-      if (!res.ok) throw new Error('HTTP ' + res.status);
-    } else {
-      await new Promise((r) => setTimeout(r, 900));
-      console.info('[Город-Парк] заявка (обработчик не подключён):', payload);
-    }
-    goal(kind);
-  }
-
-  function formData(form) {
-    const data = {};
-    new FormData(form).forEach((v, k) => {
-      if (k === 'consent' || k === 'promo') return;
-      data[k] = data[k] ? [].concat(data[k], v) : v;
-    });
-    if (form.elements.promo) data.promo_consent = form.elements.promo.checked;   // согласие на информацию о скидках
-    return data;
-  }
-
-  async function submitWithMorph(form, kind, onDone) {
+  function submitWithMorph(form, onDone) {
     const btn = $('.morph', form);
-    if (btn.dataset.state !== 'idle') return;
-    if (!validate(form)) return;
+    if (btn.dataset.state !== 'idle' || !validate(form)) return;
     btn.dataset.state = 'loading';
     btn.setAttribute('aria-busy', 'true');
-    try {
-      await sendLead(kind, formData(form));
+    setTimeout(() => {
       btn.dataset.state = 'done';
       btn.removeAttribute('aria-busy');
-      setTimeout(() => { onDone(); }, 900);
-      setTimeout(() => { btn.dataset.state = 'idle'; }, 2200);
-    } catch (err) {
-      btn.dataset.state = 'idle';
-      btn.removeAttribute('aria-busy');
-      showToast('Не получилось отправить. Позвоните нам: +7 (3412) 65-07-78');
-    }
+      onDone();
+    }, 900);
+    setTimeout(() => { btn.dataset.state = 'idle'; }, 2200);
   }
 
   $$('form[data-form="price"], form[data-form="final"]').forEach((form) => {
     form.addEventListener('submit', (e) => {
       e.preventDefault();
       const kind = form.dataset.form;
-      submitWithMorph(form, kind, () => {
+      submitWithMorph(form, () => {
         if (kind === 'price') {
           $$('.modal__view', modal).forEach((v, i) => v.classList.toggle('is-active', i === 1));
         } else {
-          showToast('Спасибо! Менеджер перезвонит вам в рабочее время');
+          showToast('Демонстрация формы завершена. Данные остаются в браузере.');
         }
         form.reset();
       });
@@ -336,7 +287,7 @@
     qz.addEventListener('submit', (e) => {
       e.preventDefault();
       if (step !== 4) { if (step < 4 && answered(step)) go(step + 1); return; }
-      submitWithMorph(qz, 'quiz', () => go(5));
+      submitWithMorph(qz, () => { qz.reset(); go(5); });
     });
     render();
   });
@@ -716,6 +667,20 @@
     window.addEventListener('load', () => ScrollTrigger.refresh());
   }
 
+  /* Баннер о cookie: показываем, пока не нажали «Принять» */
+  const cookie = $('#cookie');
+  if (cookie) {
+    let accepted = false;
+    try { accepted = localStorage.getItem('gp_cookie') === '1'; } catch (e) { /* хранилище недоступно */ }
+    if (!accepted) {
+      setTimeout(() => { cookie.inert = false; cookie.classList.add('is-shown'); }, 1500);
+      $('[data-cookie-accept]', cookie).addEventListener('click', () => {
+        try { localStorage.setItem('gp_cookie', '1'); } catch (e) { /* ничего */ }
+        cookie.classList.remove('is-shown');
+        cookie.inert = true;
+      });
+    }
+  }
 
   /* ---------------------------------------------------------------
      12. Старт: первый экран появляется на CSS сразу, анимации скролла
